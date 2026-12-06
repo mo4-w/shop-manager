@@ -1,174 +1,253 @@
 import 'package:flutter/material.dart';
+
 import '../database/app_database.dart';
 import '../widgets/shared.dart';
 
-/// A focused single/multi-line invoice composer. Stock is stored and moved in pieces.
+/// A focused invoice composer. Stock is stored and moved in base units (pieces).
 class InvoiceEntryScreen extends StatefulWidget {
   final bool sale;
   const InvoiceEntryScreen({super.key, required this.sale});
+
   @override
   State<InvoiceEntryScreen> createState() => _InvoiceEntryScreenState();
 }
 
 class _InvoiceEntryScreenState extends State<InvoiceEntryScreen> {
-  List<Map<String, Object?>> items = [], parties = [], units = [];
+  List<Map<String, Object?>> items = [];
+  List<Map<String, Object?>> parties = [];
+  List<Map<String, Object?>> units = [];
   int? itemId;
   String? party;
   int? unitId;
   String kind = 'نقدي';
-  final qty = TextEditingController(text: '1'),
-      price = TextEditingController(text: '0'),
-      paid = TextEditingController(text: '0');
+  final qty = TextEditingController(text: '1');
+  final price = TextEditingController(text: '0');
+  final paid = TextEditingController(text: '0');
   bool loading = true;
+  bool saving = false;
+
   @override
   void initState() {
     super.initState();
     _load();
   }
 
-  Future<void> _load() async {
-    final d = AppDatabase.instance;
-    items = await d.rows('items');
-    parties = await d.rows(widget.sale ? 'customers' : 'suppliers');
-    units = await d.rows('units', orderBy: 'pieces ASC');
-    if (units.isEmpty)
-      units = [
-        {'id': 0, 'name': 'حبة', 'pieces': 1}
-      ];
-    if (mounted) setState(() => loading = false);
+  @override
+  void dispose() {
+    qty.dispose();
+    price.dispose();
+    paid.dispose();
+    super.dispose();
   }
 
-  double get _factor => (units.firstWhere((u) => u['id'] == unitId,
+  Future<void> _load() async {
+    final database = AppDatabase.instance;
+    final loadedItems = await database.rows('items');
+    final loadedParties =
+        await database.rows(widget.sale ? 'customers' : 'suppliers');
+    var loadedUnits = await database.rows('units', orderBy: 'pieces ASC');
+    if (loadedUnits.isEmpty) {
+      loadedUnits = [
+        {'id': 0, 'name': 'حبة', 'pieces': 1}
+      ];
+    }
+    if (mounted) {
+      setState(() {
+        items = loadedItems;
+        parties = loadedParties;
+        units = loadedUnits;
+        loading = false;
+      });
+    }
+  }
+
+  double get _factor => (units.firstWhere((unit) => unit['id'] == unitId,
           orElse: () => units.first)['pieces'] as num)
       .toDouble();
-  double get _total =>
-      (double.tryParse(qty.text) ?? 0) * (double.tryParse(price.text) ?? 0);
+  double get _quantity => double.tryParse(qty.text) ?? 0;
+  double get _price => double.tryParse(price.text) ?? 0;
+  double get _total => _quantity * _price;
+
   Future<void> _save() async {
+    if (saving) return;
     if (itemId == null || items.isEmpty) {
       ScaffoldMessenger.of(context)
           .showSnackBar(const SnackBar(content: Text('أضف صنفاً أولاً')));
       return;
     }
-    final q = double.tryParse(qty.text) ?? 0,
-        p = double.tryParse(price.text) ?? 0;
-    if (q <= 0 || p < 0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('أدخل كمية وسعراً صحيحين')));
+    final quantity = _quantity;
+    final unitPrice = _price;
+    final paidNow = double.tryParse(paid.text) ?? 0;
+    final total = quantity * unitPrice;
+    if (quantity <= 0 || unitPrice < 0 || paidNow < 0 || paidNow > total) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('تحقق من الكمية والسعر والمبلغ المدفوع')));
       return;
     }
+
+    setState(() => saving = true);
     try {
-      final id = await AppDatabase.instance.saveInvoice(
-          sale: widget.sale,
-          party: party,
-          kind: kind,
-          total: q * p,
-          paid: double.tryParse(paid.text) ?? 0,
-          lines: [
-            {'item_id': itemId!, 'qty': q, 'unit_factor': _factor, 'price': p}
-          ]);
-      if (mounted)
+      final invoiceId = await AppDatabase.instance.saveInvoice(
+        sale: widget.sale,
+        party: party,
+        kind: kind,
+        total: total,
+        paid: paidNow,
+        lines: [
+          {
+            'item_id': itemId!,
+            'qty': quantity,
+            'unit_factor': _factor,
+            'price': unitPrice,
+          }
+        ],
+      );
+      if (!mounted) return;
+      setState(() {
+        itemId = null;
+        party = null;
+        unitId = null;
+        kind = 'نقدي';
+        qty.text = '1';
+        price.text = '0';
+        paid.text = '0';
+      });
+      await _load();
+      if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content:
-                Text('تم حفظ الفاتورة رقم $id وتحديث المخزون بوحدة الحبة')));
-    } catch (e) {
-      if (mounted)
+            content: Text(
+                'تم حفظ الفاتورة رقم $invoiceId وتحديث المخزون؛ أُفرغت الحقول')));
+      }
+    } catch (error) {
+      if (mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('تعذر الحفظ: $e')));
+            .showSnackBar(SnackBar(content: Text('تعذر الحفظ: $error')));
+      }
+    } finally {
+      if (mounted) setState(() => saving = false);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     if (loading) return const Center(child: CircularProgressIndicator());
-    return ListView(padding: const EdgeInsets.all(16), children: [
-      Text(widget.sale ? 'فاتورة بيع جديدة' : 'فاتورة شراء جديدة',
-          style: const TextStyle(
-              fontSize: 20, fontWeight: FontWeight.bold, color: ink)),
-      const SizedBox(height: 16),
-      DropdownButtonFormField<String>(
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Text(widget.sale ? 'فاتورة بيع جديدة' : 'فاتورة شراء جديدة',
+            style: const TextStyle(
+                fontSize: 20, fontWeight: FontWeight.bold, color: ink)),
+        const SizedBox(height: 16),
+        DropdownButtonFormField<String>(
           value: party,
           decoration: InputDecoration(
               labelText: widget.sale ? 'العميل' : 'التاجر / المورد',
               border: const OutlineInputBorder()),
           items: parties
-              .map((p) => DropdownMenuItem(
-                  value: '${p['name']}', child: Text('${p['name']}')))
+              .map((value) => DropdownMenuItem(
+                  value: '${value['name']}', child: Text('${value['name']}')))
               .toList(),
-          onChanged: (v) => setState(() => party = v)),
-      const SizedBox(height: 12),
-      DropdownButtonFormField<int>(
+          onChanged: saving ? null : (value) => setState(() => party = value),
+        ),
+        const SizedBox(height: 12),
+        DropdownButtonFormField<int>(
           value: itemId,
           decoration: const InputDecoration(
               labelText: 'الصنف', border: OutlineInputBorder()),
           items: items
-              .map((i) => DropdownMenuItem(
-                  value: i['id'] as int,
-                  child: Text('${i['name']}  •  المتوفر ${i['stock'] ?? 0}')))
+              .map((item) => DropdownMenuItem(
+                  value: item['id'] as int,
+                  child: Text(
+                      '${item['name']}  •  المتوفر ${item['stock'] ?? 0}')))
               .toList(),
-          onChanged: (v) {
-            setState(() => itemId = v);
-            if (v != null) {
-              final i = items.firstWhere((x) => x['id'] == v);
-              price.text = '${widget.sale ? i['sell_price'] : i['buy_price']}';
-            }
-          }),
-      const SizedBox(height: 12),
-      DropdownButtonFormField<int>(
+          onChanged: saving
+              ? null
+              : (value) {
+                  setState(() => itemId = value);
+                  if (value != null) {
+                    final item = items.firstWhere((row) => row['id'] == value);
+                    price.text =
+                        '${widget.sale ? item['sell_price'] : item['buy_price']}';
+                  }
+                },
+        ),
+        const SizedBox(height: 12),
+        DropdownButtonFormField<int>(
           value: unitId,
           decoration: const InputDecoration(
               labelText: 'وحدة الكمية', border: OutlineInputBorder()),
           items: units
-              .map((u) => DropdownMenuItem(
-                  value: u['id'] as int,
-                  child: Text('${u['name']}  =  ${u['pieces']} حبة')))
+              .map((unit) => DropdownMenuItem(
+                  value: unit['id'] as int,
+                  child: Text('${unit['name']}  =  ${unit['pieces']} حبة')))
               .toList(),
-          onChanged: (v) => setState(() => unitId = v)),
-      const SizedBox(height: 12),
-      TextField(
+          onChanged: saving ? null : (value) => setState(() => unitId = value),
+        ),
+        const SizedBox(height: 12),
+        TextField(
           controller: qty,
-          keyboardType: TextInputType.number,
+          enabled: !saving,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
           decoration: const InputDecoration(
               labelText: 'الكمية', border: OutlineInputBorder()),
-          onChanged: (_) => setState(() {})),
-      const SizedBox(height: 12),
-      TextField(
+          onChanged: (_) => setState(() {}),
+        ),
+        const SizedBox(height: 12),
+        TextField(
           controller: price,
+          enabled: !saving,
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
           decoration: InputDecoration(
               labelText: 'السعر لكل ${widget.sale ? 'وحدة بيع' : 'وحدة شراء'}',
-              border: const OutlineInputBorder())),
-      const SizedBox(height: 12),
-      DropdownButtonFormField<String>(
+              border: const OutlineInputBorder()),
+          onChanged: (_) => setState(() {}),
+        ),
+        const SizedBox(height: 12),
+        DropdownButtonFormField<String>(
           value: kind,
           decoration: const InputDecoration(
               labelText: 'نوع الفاتورة', border: OutlineInputBorder()),
           items: const [
             DropdownMenuItem(value: 'نقدي', child: Text('نقدي')),
-            DropdownMenuItem(value: 'آجل', child: Text('آجل'))
+            DropdownMenuItem(value: 'آجل', child: Text('آجل')),
           ],
-          onChanged: (v) => setState(() => kind = v ?? 'نقدي')),
-      const SizedBox(height: 12),
-      TextField(
+          onChanged:
+              saving ? null : (value) => setState(() => kind = value ?? 'نقدي'),
+        ),
+        const SizedBox(height: 12),
+        TextField(
           controller: paid,
+          enabled: !saving,
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
           decoration: const InputDecoration(
-              labelText: 'المبلغ المدفوع الآن', border: OutlineInputBorder())),
-      const SizedBox(height: 14),
-      Card(
+              labelText: 'المبلغ المدفوع الآن', border: OutlineInputBorder()),
+        ),
+        const SizedBox(height: 14),
+        Card(
           child: ListTile(
-              title: const Text('الإجمالي'),
-              trailing: Text(_total.toStringAsFixed(2),
-                  style: const TextStyle(
-                      fontSize: 18, fontWeight: FontWeight.bold)))),
-      FilledButton.icon(
-          onPressed: _save,
-          icon: const Icon(Icons.save),
-          label: const Text('حفظ الفاتورة')),
-      if (widget.sale)
-        const Padding(
+            title: const Text('الإجمالي'),
+            trailing: Text(_total.toStringAsFixed(2),
+                style:
+                    const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          ),
+        ),
+        FilledButton.icon(
+          onPressed: saving ? null : _save,
+          icon: saving
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2))
+              : const Icon(Icons.save),
+          label: Text(saving ? 'جارٍ الحفظ…' : 'حفظ الفاتورة'),
+        ),
+        if (widget.sale)
+          const Padding(
             padding: EdgeInsets.only(top: 10),
             child: Text('تنبيه: لا يمكن البيع بكمية أكبر من الرصيد المتاح.',
-                style: TextStyle(color: Colors.redAccent)))
-    ]);
+                style: TextStyle(color: Colors.redAccent)),
+          ),
+      ],
+    );
   }
 }

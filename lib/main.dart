@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+
 import 'database/app_database.dart';
 import 'screens/home_screen.dart';
 import 'screens/items_screen.dart';
@@ -18,16 +19,20 @@ import 'screens/expenses_screen.dart';
 import 'screens/profits_screen.dart';
 import 'screens/personal_debts_screen.dart';
 import 'screens/settings_screen.dart';
+import 'widgets/app_lock_gate.dart';
 import 'widgets/shared.dart';
+import 'widgets/store_identity.dart';
 
-void main() async {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await AppDatabase.instance.db;
+  await StoreIdentityService.refresh();
   runApp(const ShopManagerApp());
 }
 
 class ShopManagerApp extends StatelessWidget {
   const ShopManagerApp({super.key});
+
   @override
   Widget build(BuildContext context) => MaterialApp(
         title: 'إدارة المتجر',
@@ -59,7 +64,9 @@ class ShopManagerApp extends StatelessWidget {
                   OutlineInputBorder(borderRadius: BorderRadius.circular(12))),
         ),
         home: const Directionality(
-            textDirection: TextDirection.rtl, child: AppShell()),
+          textDirection: TextDirection.rtl,
+          child: AppLockGate(child: AppShell()),
+        ),
       );
 }
 
@@ -72,14 +79,15 @@ class _Destination {
 
 class AppShell extends StatefulWidget {
   const AppShell({super.key});
+
   @override
   State<AppShell> createState() => _AppShellState();
 }
 
 class _AppShellState extends State<AppShell> {
-  final _scaffold = GlobalKey<ScaffoldState>();
   _Destination selected =
       const _Destination('الرئيسية', Icons.dashboard_outlined, HomeScreen.new);
+
   final definitions = [
     _Destination('تعريف الأصناف', Icons.category_outlined, ItemsScreen.new),
     _Destination('تعريف العملاء', Icons.people_outline, CustomersScreen.new),
@@ -113,69 +121,69 @@ class _AppShellState extends State<AppShell> {
     _Destination(
         'الديون الشخصية والسلف', Icons.compare_arrows, PersonalDebtsScreen.new),
   ];
-  void _go(_Destination d) {
-    setState(() => selected = d);
+
+  void _go(_Destination destination) {
+    setState(() => selected = destination);
     Navigator.pop(context);
   }
 
-  Widget _link(_Destination d) => ListTile(
-        leading: Icon(d.icon, size: 20),
-        title: Text(d.title),
-        selected: selected.title == d.title,
-        onTap: () => _go(d),
+  Widget _link(_Destination destination) => ListTile(
+        leading: Icon(destination.icon, size: 20),
+        title: Text(destination.title),
+        selected: selected.title == destination.title,
+        onTap: () => _go(destination),
         dense: true,
       );
-  Widget _group(String title, IconData icon, List<_Destination> ds) =>
+
+  Widget _group(String title, IconData icon, List<_Destination> destinations) =>
       ExpansionTile(
         leading: Icon(icon),
         title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
-        children: ds.map(_link).toList(),
+        children: destinations.map(_link).toList(),
       );
+
   @override
   Widget build(BuildContext context) => Scaffold(
-        key: _scaffold,
         appBar: AppBar(
           title: Text(selected.title,
               style: const TextStyle(fontWeight: FontWeight.bold)),
-          actions: [
-            IconButton(
-                tooltip: 'القائمة',
-                onPressed: () => _scaffold.currentState?.openDrawer(),
-                icon: const Icon(Icons.menu))
-          ],
+          // AppBar supplies exactly one implicit drawer button. In RTL it is
+          // placed on the right-hand side; do not add a duplicate in actions.
         ),
         drawer: Drawer(
           child: SafeArea(
-            child: ListView(padding: EdgeInsets.zero, children: [
-              Container(
-                padding: const EdgeInsets.fromLTRB(20, 25, 20, 20),
-                color: ink,
-                child: const Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+            child: Column(
+              children: [
+                Expanded(
+                  child: ListView(
+                    padding: EdgeInsets.zero,
                     children: [
-                      Icon(Icons.store_mall_directory,
-                          color: Colors.white, size: 36),
-                      SizedBox(height: 10),
-                      Text('إدارة المتجر',
-                          style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 20,
-                              fontWeight: FontWeight.bold)),
-                      Text('المشتريات • المبيعات • المخزون',
-                          style: TextStyle(color: Colors.white70)),
-                    ]),
-              ),
-              _link(const _Destination(
-                  'الرئيسية', Icons.dashboard_outlined, HomeScreen.new)),
-              _group('التعريفات', Icons.settings_suggest_outlined, definitions),
-              _group('المشتريات', Icons.shopping_bag_outlined, purchases),
-              _group('المبيعات', Icons.point_of_sale, sales),
-              _group('المخزون والجرد', Icons.inventory_2_outlined, inventory),
-              _group('المالية والديون', Icons.account_balance_wallet_outlined,
-                  finance),
-              _link(const _Destination(
-                  'الإعدادات', Icons.settings_outlined, SettingsScreen.new)),
-            ]),
+                      Container(
+                        padding: const EdgeInsets.fromLTRB(20, 24, 20, 20),
+                        color: ink,
+                        child: const StoreIdentityHeader(
+                            dark: true, compact: true),
+                      ),
+                      _link(const _Destination('الرئيسية',
+                          Icons.dashboard_outlined, HomeScreen.new)),
+                      _group('التعريفات', Icons.settings_suggest_outlined,
+                          definitions),
+                      _group(
+                          'المشتريات', Icons.shopping_bag_outlined, purchases),
+                      _group('المبيعات', Icons.point_of_sale, sales),
+                      _group('المخزون والجرد', Icons.inventory_2_outlined,
+                          inventory),
+                      _group('المالية والديون',
+                          Icons.account_balance_wallet_outlined, finance),
+                      _link(const _Destination('الإعدادات',
+                          Icons.settings_outlined, SettingsScreen.new)),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                const DeveloperFooter(),
+              ],
+            ),
           ),
         ),
         body: SafeArea(child: selected.page()),
